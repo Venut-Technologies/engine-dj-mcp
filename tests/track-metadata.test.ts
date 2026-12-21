@@ -204,6 +204,15 @@ describe("updateTrackMetadata re-reads under the lock", () => {
     other.close();
   };
 
+  it("refuses a migration to a read-only schema during the snapshot", async () => {
+    const { dbPath, backupDir } = setup();
+    const result = await updateTrackMetadata(dbPath, UUID, { updates: [{ id: 1, genre: "House" }] }, {
+      backupDir,
+      beforeLock: engineWrites(dbPath, "UPDATE Information SET schemaVersionPatch = 3"),
+    });
+    expect(result).toMatchObject({ error: "unsupported_schema", detail: "not_committed" });
+  });
+
   it("counts a row that reached its target meanwhile as unchanged", async () => {
     const { dbPath, backupDir } = setup();
     const r = ok(

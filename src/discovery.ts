@@ -6,22 +6,25 @@ import { err, isEngineError, libraryNeedsRecovery, type EngineError } from "./er
 import { hasHotJournal } from "./store/connections.js";
 import { libraryCandidates, redactPath } from "./paths.js";
 
-export const SUPPORTED_SCHEMAS = ["3.0.0", "3.0.1", "3.0.2"] as const;
+// Read compatibility alone must never opt a new version into writes.
+const WRITABLE_SCHEMAS = ["3.0.0", "3.0.1", "3.0.2"] as const;
+export const SUPPORTED_SCHEMAS = [...WRITABLE_SCHEMAS, "3.0.3"] as const;
 
-/**
- * The refusal for a library whose schema is outside SUPPORTED_SCHEMAS, from
- * every path that can meet one -- the index manager on a read, the write
- * tools before a write. One source so the message and the version list
- * cannot drift, and so the list is derived from the constant it describes.
- *
- * Everything is in `message`, nothing in `detail`: on a write `detail` is
- * reserved (see errors.ts), and a read gains nothing from the split.
- */
-export function unsupportedSchema(lib: Pick<LibraryInfo, "schema" | "path">): EngineError {
-  const versions = SUPPORTED_SCHEMAS.join(", ").replace(/, ([^,]+)$/, " and $1");
+export function supportsWrites(schema: readonly number[]): boolean {
+  const version = schema.join(".");
+  return WRITABLE_SCHEMAS.some((candidate) => candidate === version);
+}
+
+export function unsupportedSchema(
+  lib: Pick<LibraryInfo, "schema" | "path">,
+  operation: "read" | "write" = "read",
+): EngineError {
+  const supported = operation === "write" ? WRITABLE_SCHEMAS : SUPPORTED_SCHEMAS;
+  const versions = supported.join(", ").replace(/, ([^,]+)$/, " and $1");
+  const action = operation === "write" ? "writing" : "reading";
   return err(
     "unsupported_schema",
-    `Schema ${lib.schema.join(".")} at ${redactPath(lib.path)} is not supported; supported versions are ${versions}.`,
+    `Schema ${lib.schema.join(".")} at ${redactPath(lib.path)} is not supported for ${action}. Supported versions are ${versions}.`,
   );
 }
 

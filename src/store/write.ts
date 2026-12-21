@@ -20,6 +20,7 @@ import {
   COMMITTED_UNVERIFIED,
   type EngineError,
 } from "../errors.js";
+import { supportsWrites, unsupportedSchema } from "../discovery.js";
 import { snapshotLibrary } from "./backup.js";
 import { hasHotJournal } from "./connections.js";
 import { redactPath } from "../paths.js";
@@ -595,6 +596,21 @@ export async function withWriteTransaction<T extends object>(
     open = true;
     db.exec("PRAGMA foreign_keys = ON");
     db.exec("BEGIN IMMEDIATE");
+
+    // A migration or drive swap can happen while the snapshot is copied.
+    // Recheck on the locked connection shared by all five write tools.
+    const row = db.prepare(
+      "SELECT schemaVersionMajor, schemaVersionMinor, schemaVersionPatch FROM Information LIMIT 1",
+    ).get();
+    const schema: [number, number, number] = [
+      Number(row?.schemaVersionMajor ?? 0),
+      Number(row?.schemaVersionMinor ?? 0),
+      Number(row?.schemaVersionPatch ?? 0),
+    ];
+    if (!supportsWrites(schema)) {
+      rollback(db);
+      return { ...unsupportedSchema({ path: mdbPath, schema }, "write"), detail: NOT_COMMITTED };
+    }
 
     const result = body(db);
     if (isEngineError(result)) {

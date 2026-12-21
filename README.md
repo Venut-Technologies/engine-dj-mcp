@@ -133,12 +133,12 @@ Quit Engine DJ before asking for a change; see [Writing](#writing).
   stopped needing a flag in 22.13, but the pre-write backup uses its
   `backup()`, added in 22.16. CI runs the full suite on Node 22.16 and 24, on
   macOS and Ubuntu.
-- **Engine DJ libraries at schema 3.0.0 through 3.0.2** — Engine DJ 4.5 and
-  5.x. Everything here has been exercised against a real **schema 3.0.2**
-  library; 3.0.0 and 3.0.1 are accepted by the version check and covered by
-  generated fixtures, but no real library at those versions has been read.
-  Anything outside the range is listed with its version and refused, never
-  read on a guess.
+- **Engine DJ libraries** support reads on schemas 3.0.0 through 3.0.3.
+  All nine read tools have been exercised on a real 3.0.3 library. Writes
+  remain limited to 3.0.0 through 3.0.2, even with `--allow-writes`.
+  Schema 3.0.2 has been tested on a real library and versions 3.0.0 and
+  3.0.1 are covered by generated fixtures. Other versions are listed but
+  refused for both operations.
 
 ## Tools
 
@@ -266,7 +266,9 @@ per row and defeat the indexes.
 ### `list_libraries`
 
 Every library found, including ones whose schema is unsupported — listed
-with their version, so you can tell a broken server from a missing library.
+with their version. The `supported` field indicates read support.
+`write_schema_supported` indicates whether this version supports edits.
+The server also needs `--allow-writes` to offer editing tools.
 Re-scans on every call, so a drive plugged in after the server started shows
 up without a restart. A library that is temporarily unreadable — Engine DJ
 writing to it, say — stays listed with `status: "unreadable"` rather than
@@ -479,7 +481,7 @@ own checks.
 | `invalid_argument` | The arguments do not make sense — both `playlist_id` and `playlist_name`, an empty list where one is required, or a `playlist_name` that matches several playlists (every candidate is listed). | yes |
 | `library_not_found` | `library` names nothing connected — the refusal lists what is — or no library is connected at all; or the library at that path reports a uuid other than `expect_library_uuid`; or the library's header could not be read. | yes |
 | `ambiguous_library` | No `library` given, and more than one supported library is connected — or the uuid given is shared by copies on different drives. Lists them — see [Choosing a library](#choosing-a-library). | yes |
-| `unsupported_schema` | The library's version is outside what this server supports — the one named, the only one connected, or every copy a shared uuid names. The message says which versions are. | yes |
+| `unsupported_schema` | The library's version is outside what this operation supports — the one named, the only one connected, or every copy a shared uuid names. The message says which versions are. | yes |
 | `library_needs_recovery` | Engine DJ left an unrecovered journal. Launch Engine once. | yes |
 | `library_busy` | Something holds a conflicting lock right now. Retry. | yes |
 | `index_stale` | The index could not be built yet, typically because Engine holds a lock on a first run. Carries `retry_after_ms`. | yes |
@@ -552,6 +554,10 @@ it, so a uuid it shares with one supported library resolves to that library,
 and the refusal for two supported copies says how many unsupported ones it
 left off the list. Naming the unsupported copy's own path is still refused,
 with `unsupported_schema`.
+
+A readable 3.0.3 copy still counts when checking for ambiguity. If a
+3.0.3 drive and an older writable copy share a uuid, specify the path.
+This prevents edits intended for the newer drive from reaching the older copy.
 
 **A path names a mount point, not a drive.** macOS mounts two drives carrying
 the same volume label — a default `Untitled` or `NO NAME`, or a disk-level
@@ -803,8 +809,9 @@ folders, or turned into a folder itself, and there are no set lists or
 suggested transitions. It answers questions about the collection and writes
 down the answer if you ask; the mixing is yours.
 
-**Schema 3.0.0 through 3.0.2 only.** Older and newer libraries are listed with
-their version and reported as unsupported rather than read on a guess.
+**Schema 3.0.3 is read-only.** Write tools return `unsupported_schema`
+with `detail: "not_committed"` for this version. Libraries outside
+3.0.0 through 3.0.3 are listed with their version and cannot be read or edited.
 
 ## Licence
 

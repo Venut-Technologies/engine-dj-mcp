@@ -1395,6 +1395,55 @@ describe("every refusal a write tool returns fits the detail contract", () => {
     }
   });
 
+  it("reads 3.0.3 but refuses every write by default, path and uuid", async () => {
+    const dir = join(root, "read-only-303");
+    mkdirSync(dir);
+    const mdb = makeLibrary(dir, { tracks: 4, schema: [3, 0, 3], uuid: "read-only" });
+    const before = readFileSync(mdb);
+    const client = await writeServer([dir]);
+    const list = await client.callTool({ name: "list_libraries", arguments: {} });
+    expect(list.structuredContent).toMatchObject({
+      libraries: [{ schema: "3.0.3", supported: true, write_schema_supported: false }],
+    });
+    const search = await client.callTool({ name: "search_tracks", arguments: {} });
+    expect(search.structuredContent?.tracks).toHaveLength(4);
+    for (const library of [undefined, mdb, "read-only"]) {
+      for (const [name, args] of WRITES) {
+        const result = await client.callTool({ name, arguments: { ...args, library } });
+        expect(result.structuredContent, name).toMatchObject({
+          error: "unsupported_schema", detail: "not_committed",
+          message: expect.stringMatching(/3\.0\.3.*writing.*3\.0\.2/),
+        });
+      }
+    }
+    expect(readFileSync(mdb).equals(before)).toBe(true);
+  });
+
+  it("keeps a readable 3.0.3 clone in the ambiguity check", async () => {
+    const dirs = ["older", "newer"].map((name) => join(root, name));
+    for (const dir of dirs) mkdirSync(dir);
+    const older = makeLibrary(dirs[0], { tracks: 4, schema: [3, 0, 2], uuid: "cloned" });
+    makeLibrary(dirs[1], { tracks: 5, schema: [3, 0, 3], uuid: "cloned" });
+    const before = readFileSync(older);
+    const client = await writeServer(dirs);
+    for (const library of [undefined, "cloned"]) {
+      const result = await client.callTool({ name: "create_playlist", arguments: { title: "Test", track_ids: [1], library } });
+      expect(result.structuredContent).toMatchObject({ error: "ambiguous_library", detail: "not_committed" });
+    }
+    expect(readFileSync(older).equals(before)).toBe(true);
+  });
+
+  it("refuses unknown future schemas on reads and writes", async () => {
+    const dir = join(root, "future");
+    mkdirSync(dir);
+    makeLibrary(dir, { tracks: 4, schema: [3, 0, 4] });
+    const client = await writeServer([dir]);
+    for (const [name, args] of [["search_tracks", {}], ...WRITES] as const) {
+      const result = await client.callTool({ name, arguments: { ...args } });
+      expect(result.structuredContent, name).toMatchObject({ error: "unsupported_schema" });
+    }
+  });
+
   it("with only an unsupported library: unsupported_schema naming the version, not_committed", async () => {
     const dir = join(root, "unsupported");
     mkdirSync(dir);
