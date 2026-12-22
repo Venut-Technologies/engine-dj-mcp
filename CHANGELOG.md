@@ -12,6 +12,12 @@ commit that makes it.
 
 ## [Unreleased]
 
+### Added
+
+- Read libraries with schema 3.0.3. All five write tools still require
+  3.0.0 through 3.0.2. `list_libraries` now reports `write_schema_supported`
+  separately from read support.
+
 ## [0.18.0] - 2026-10-17
 
 ### Added

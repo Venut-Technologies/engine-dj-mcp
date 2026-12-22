@@ -183,15 +183,12 @@ export function namedWriteLibrary(libs: readonly LibraryInfo[], requested: strin
   // The same refusal a read gets, with its list moved into `message`: on a
   // write `detail` is reserved, for the reason given at ambiguousLibrary.
   if (matches.length === 0) return forWritePath(libraryNotFound(requested, libs));
-  // Only a library a write could land in counts, the same rule
-  // writeNeedsLibrary applies to an omitted `library`. Before this, a uuid
-  // shared by a supported library and an unsupported copy was refused as
-  // ambiguous, offering a choice one half of which could never be written --
-  // while omitting `library` went to the supported one without a word.
-  const writable = matches.filter((l) => l.supported);
-  if (writable.length === 0) return forWritePath(unsupportedSchema(matches[0]!));
-  if (writable.length > 1) return sharedUuid(requested, writable, matches.length - writable.length);
-  return writable[0]!;
+  // Keep readable copies in the ambiguity check. Otherwise a read from a
+  // 3.0.3 drive could silently turn into a write to its older clone.
+  const readable = matches.filter((l) => l.supported);
+  if (readable.length === 0) return forWritePath(unsupportedSchema(matches[0]!, "write"));
+  if (readable.length > 1) return sharedUuid(requested, readable, matches.length - readable.length);
+  return readable[0]!;
 }
 
 /**

@@ -8,6 +8,7 @@ import {
   defaultRoots,
   probeLibraries,
   unsupportedSchema,
+  supportsWrites,
   type LibraryInfo,
 } from "./discovery.js";
 import { libraryCandidates, libraryTag, sidecarDir } from "./paths.js";
@@ -447,6 +448,8 @@ export async function createServer(
     rescanLibraries();
     const lib = requested !== undefined ? namedWriteLibrary(knownList(), requested) : defaultForWrite();
     if (isEngineError(lib)) return forWritePath(lib);
+    // Check both explicit and default targets before any tool can take a snapshot.
+    if (!lib.supported || !supportsWrites(lib.schema)) return forWritePath(unsupportedSchema(lib, "write"));
     // After selection, as a check on whatever was chosen: `expect_library_uuid`
     // never picks a library, it only refuses one that is not what the caller
     // (usually an undo step being replayed) made its edit in.
@@ -456,12 +459,7 @@ export async function createServer(
   const defaultForWrite = (): LibraryInfo | EngineError => {
     const choices = writeNeedsLibrary(knownList());
     if (choices.length > 0) return ambiguousLibrary(choices);
-    const lib = selectLibrary();
-    // selectLibrary falls back to an unsupported library so that a read gets
-    // the specific refusal from ensureFresh; update_track_metadata never
-    // reaches ensureFresh, so the refusal has to be made here for it.
-    if (!isEngineError(lib) && !lib.supported) return unsupportedSchema(lib);
-    return lib;
+    return selectLibrary();
   };
 
   /**
@@ -725,6 +723,7 @@ export async function createServer(
       title: "List Engine DJ libraries",
       description:
         "List every discovered library, including ones whose schema is unsupported. " +
+        "supported means readable. write_schema_supported reports schema compatibility even when writes are disabled. " +
         "Re-scans on every call, so a drive plugged in after this server started is visible " +
         "without a restart (the engine://libraries resource is a start-time snapshot). A " +
         "library seen before but not readable right now (e.g. Engine DJ is writing to it) " +
