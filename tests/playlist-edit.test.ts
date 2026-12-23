@@ -1,3 +1,6 @@
+import { vi } from "vitest";
+// These tests write isolated fixtures even on a developer machine running Engine DJ.
+vi.mock("../src/engine-status.js", () => ({ engineStatus: () => undefined }));
 import { describe, it, expect, afterEach } from "vitest";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,10 +22,10 @@ afterEach(() => {
   resetSessionSnapshots();
 });
 
-function setup() {
+function setup(uuid = "lib-uuid") {
   const dir = mkdtempSync(join(tmpdir(), "pe-"));
   dirs.push(dir);
-  const dbPath = makeLibrary(dir, { tracks: 8, uuid: "lib-uuid" });
+  const dbPath = makeLibrary(dir, { tracks: 8, uuid });
   addPlaylists(dbPath, [
     {
       id: 1,
@@ -909,8 +912,8 @@ describe("every write names the library it ran against", () => {
 
   it("names the library that was actually written, not the first one to hand", async () => {
     // A hardcoded or captured-once value would pass all three tests above.
-    const a = setup();
-    const b = setup();
+    const a = setup("uuid-a");
+    const b = setup("uuid-b");
     const ra: any = await addTracksToPlaylist(a.dbPath, "uuid-a", { listId: 1, trackIds: [6], at: "end" }, { backupDir: a.backupDir });
     const rb: any = await addTracksToPlaylist(b.dbPath, "uuid-b", { listId: 1, trackIds: [6], at: "end" }, { backupDir: b.backupDir });
     expect(ra.library).toEqual({ uuid: "uuid-a", path: a.dbPath });
@@ -969,8 +972,8 @@ describe("undo names the library it must be replayed into", () => {
     // drive carry the same uuid. A uuid would not say which of them to undo in;
     // a path names exactly one. If that drive has moved, the replay fails
     // loudly with library_not_found instead of quietly editing the other copy.
-    const a = setup();
-    const b = setup();
+    const a = setup("same-uuid");
+    const b = setup("same-uuid");
     const ra: any = await addTracksToPlaylist(a.dbPath, "same-uuid", { listId: 1, trackIds: [6], at: "end" }, { backupDir: a.backupDir });
     const rb: any = await addTracksToPlaylist(b.dbPath, "same-uuid", { listId: 1, trackIds: [6], at: "end" }, { backupDir: b.backupDir });
     expect(ra.undo[0].arguments.library).not.toBe(rb.undo[0].arguments.library);

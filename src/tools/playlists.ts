@@ -1,4 +1,5 @@
 // src/tools/playlists.ts
+import { playlistRevision } from "../revision.js";
 import { z } from "zod";
 import { err, isEngineError, type EngineError } from "../errors.js";
 import {
@@ -95,6 +96,7 @@ export interface GetPlaylistTracksResult {
   playlist: PlaylistItem;
   tracks: PlaylistTrackRow[];
   /** Entries in the whole playlist, not in this page. */
+  revision?: string;
   entry_count: number;
   /** Entries in the whole playlist whose track is not in this library. */
   missing_count: number;
@@ -257,6 +259,7 @@ export async function getPlaylistTracks(
   return {
     playlist,
     tracks,
+    ...(ordered.warnings.length ? {} : { revision: playlistRevision(playlist.id, ordered.entries) }),
     entry_count: ordered.entries.length,
     missing_count: playlist.missing_count,
     ...(next_cursor ? { next_cursor } : {}),

@@ -15,7 +15,7 @@ import type { EngineError } from "../errors.js";
 export type LibraryEntry = LibraryInfo & { unreadable?: EngineError };
 
 export interface LibraryReport {
-  path: string; uuid: string; schema: string; supported: boolean; write_schema_supported: boolean;
+  path: string; uuid: string; schema: string; supported: boolean; write_schema_supported: boolean; metadata_write_schema_supported: boolean;
   track_count: number | null; index_generation: number | null;
   status: "ok" | "unreadable";
   error: EngineError | null;
@@ -44,6 +44,7 @@ export function listLibraries(
       schema: l.schema.join("."),
       supported: l.supported,
       write_schema_supported: supportsWrites(l.schema),
+      metadata_write_schema_supported: supportsWrites(l.schema, "metadata"),
       track_count: l.trackCount,
       index_generation: generations.get(l.uuid) ?? null,
       status: l.unreadable ? ("unreadable" as const) : ("ok" as const),

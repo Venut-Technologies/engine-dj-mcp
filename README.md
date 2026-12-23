@@ -134,17 +134,20 @@ Quit Engine DJ before asking for a change; see [Writing](#writing).
   `backup()`, added in 22.16. CI runs the full suite on Node 22.16 and 24, on
   macOS and Ubuntu.
 - **Engine DJ libraries** support reads on schemas 3.0.0 through 3.0.3.
-  All nine read tools have been exercised on a real 3.0.3 library. Writes
-  remain limited to 3.0.0 through 3.0.2, even with `--allow-writes`.
+  Playlist edits support the same versions. Track metadata edits require
+  3.0.0 through 3.0.2, even with `--allow-writes`.
+  On macOS, creation, replacement and undo were checked on a copy of a
+  real 3.0.3 library with a simulated stopped process. The running-process
+  check was verified separately. Hardware playback remains unverified.
   Schema 3.0.2 has been tested on a real library and versions 3.0.0 and
   3.0.1 are covered by generated fixtures. Other versions are listed but
   refused for both operations.
 
 ## Tools
 
-Nine read-only tools, and five that write — `create_playlist`,
-`add_tracks_to_playlist`, `remove_tracks_from_playlist`, `reorder_playlist`
-and `update_track_metadata` — that appear only when you start the server with
+Nine read-only tools, and seven that write — `create_playlist`,
+`add_tracks_to_playlist`, `remove_tracks_from_playlist`, `reorder_playlist`,
+`replace_playlist`, `batch_write_playlists` and `update_track_metadata` — that appear only when you start the server with
 `--allow-writes`. Every tool that reads library data also accepts an
 optional `library` argument — see [Choosing a library](#choosing-a-library).
 
@@ -267,7 +270,8 @@ per row and defeat the indexes.
 
 Every library found, including ones whose schema is unsupported — listed
 with their version. The `supported` field indicates read support.
-`write_schema_supported` indicates whether this version supports edits.
+`write_schema_supported` indicates playlist support and
+`metadata_write_schema_supported` indicates support for track edits.
 The server also needs `--allow-writes` to offer editing tools.
 Re-scans on every call, so a drive plugged in after the server started shows
 up without a restart. A library that is temporarily unreadable — Engine DJ
@@ -281,9 +285,62 @@ No arguments.
 Rebuilds the search index if the library changed. Normally unnecessary; the
 server checks staleness itself before answering.
 
+### Previewing playlist changes
+
+Pass `dry_run: true` to any of the six playlist tools below. The server
+runs the same operation on a private temporary SQLite copy, rolls it back,
+then removes the copy. This needs space for a full database. A successful
+preview has `dry_run: true` and `ready: true`. It returns no actionable undo,
+new playlist IDs or backup path. Omit the flag to apply. Preview does not
+reserve a name or guarantee that the live database will still be writable.
+
+### `replace_playlist`
+
+Read `get_playlist_tracks` first. Every page includes the same `revision`
+for the complete ordered sequence of track origins in a healthy playlist.
+If revisions differ across pages, start over. Damaged or truncated orders
+have no usable revision. Send `playlist_id`, that `revision` and the complete
+`track_ids` array of local ids. An empty array clears the list.
+
+The server checks the revision under the SQLite write lock. On
+`playlist_changed`, review the intervening edit before retrying.
+`missing_playlist_tracks` reports 1-based `missing_positions` for entries
+that cannot resolve to a local Track row. Restore those entries or remove
+them explicitly first. This check concerns database membership, not audio
+file availability. Both the old and new list must fit 10,000 entries.
+Ambiguous origins and nonzero membership references block replacement.
+
+The playlist keeps its ID, name, parent, children and sidebar position.
+Entry IDs may change. The result includes a `changes` array with before
+and after counts and the resulting revision. Replay the returned `undo`
+steps to restore membership and order. Identical orders need no undo.
+
+### `batch_write_playlists`
+
+Apply up to 100 operations to a single library in one SQLite transaction.
+Use each playlist once and supply at most 50,000 track IDs in total.
+Each create takes a new root title. Each replacement uses a revision from
+the same library. For example, preview two new lists with this input:
+
+```json
+{
+  "dry_run": true,
+  "operations": [
+    { "action": "create", "title": "Example 01 Set", "track_ids": [3, 1] },
+    { "action": "create", "title": "Example 02 Reserve", "track_ids": [2] }
+  ]
+}
+```
+
+A rejected operation rolls back the batch. `operation_index` identifies
+the offending operation (1-based) for validation failures within the batch.
+`changes` follows request order. The returned undo steps cover replacements
+in reverse order. A batch that creates lists reports `undo_complete: false`
+because newly created lists must be deleted manually in Engine DJ.
+
 ### `create_playlist`
 
-The first of the five tools that write, none of which is registered at all
+The first of the seven tools that write, none of which is registered at all
 unless the server was started with `--allow-writes`.
 
 Creates one new top-level playlist from track ids — `track_ids` sets both
@@ -600,23 +657,16 @@ created inside your `Engine Library` folder. The search index lives in
 Without `--allow-writes` the server has no tool that can write, and the
 paragraph above holds exactly as written: SQLite itself refuses.
 
-With the flag, five tools appear. `create_playlist` adds a new playlist and
-nothing else. `add_tracks_to_playlist`, `remove_tracks_from_playlist` and
-`reorder_playlist` go further: with the flag, an **existing** playlist can
-now be changed, not only created — its tracks added to, removed from, or put
-in a different order. What these four playlist tools touch is the named
-playlist's own entries, plus exactly two rows elsewhere: that playlist's own
-row, whose `lastEditTime` every edit stamps so Engine sees the change, and —
-for `create_playlist` only — the previous last playlist's link, made by
-Engine's own insert trigger. No other playlist is renamed, emptied or deleted,
-and no track, cue or beatgrid is touched by these four. `update_track_metadata`
-changes genre, comment, label, year and rating on the tracks named — see its
-section above — and nothing else: no playlist, cue, beatgrid, title, artist,
-album, path or file is touched.
+With the flag, seven tools appear. Six operate on playlists. They change
+the named playlists and their entries. Engine's insert triggers also link
+new lists to the previous tail. No track, cue or beatgrid is touched by
+these six. `update_track_metadata` changes genre, comment, label, year and
+rating on the tracks named on supported schemas.
 
-Every edit returns `undo` — the exact tool call that reverses it — and
-`undo_complete`; for the playlist tools, `undo` is expressed against the
-positions the edit itself produced, and `undo_complete` says whether
+Creation is undone manually in Engine DJ. Edits to existing lists return
+`undo` and `undo_complete`. For a replacement, undo checks the resulting
+revision. For position-based edits, undo uses the positions produced by
+the edit. In each case `undo_complete` says whether
 replaying it puts the playlist back exactly as it was. Replaying
 `undo` is the right way back from an edit; restoring `backup_path` is not,
 because it reverts the **whole library** to before this session's first
@@ -624,9 +674,7 @@ write, discarding every play count, import, cue and beatgrid change Engine
 DJ has recorded since, along with the one edit you actually wanted undone.
 See [Restoring a snapshot](#restoring-a-snapshot).
 
-There is exactly one edit `undo` cannot reverse, and it says so rather than
-pretending otherwise: removing an entry whose track is missing from the
-library (`missing: true`). Such an entry names a track this library does not
+Removing an unresolved entry (`missing: true`) also limits undo. Such an entry names a track this library does not
 have, so there is no track id to add back — the result comes back with
 `undo_complete: false` and an `undo_note` naming those positions, and the
 steps it does return still restore everything else.
@@ -651,14 +699,13 @@ does not wait for it: if something else — Engine DJ mid-save, a player — is
 holding a conflicting lock at that moment, the write is refused with
 `library_busy` and nothing is changed.
 
-**Quit Engine DJ before writing.** Having Engine open is not usually a lock
-conflict, so the write itself will normally go through — but what Engine then
-does with a change made underneath it has never been measured here. Every
-acceptance check of a write was run with Engine closed. What *has* been
-measured is that Engine does its own work on the library as it loads: it
-renumbers playlist entries, and it copies playlist changes to another
-connected library (see below). Quit, write, relaunch — Engine reads the
-library on startup and shows the change.
+**Quit Engine DJ before writing.** Playlist previews and all write tools
+check executable names locally with `ps` on macOS and Linux or `tasklist`
+on Windows. A running Engine DJ or OfflineAnalyzer causes `engine_running`.
+An unavailable process list or unsupported platform causes
+`engine_status_unknown`. Reads remain available. The check runs again
+under the write lock. It cannot detect renamed or hidden processes or
+prevent a launch immediately afterwards. Keep Engine closed until done.
 
 Quit, not close. On macOS, closing Engine's window leaves the application
 running: observed 2026-09-01 with the main process and seven
@@ -780,8 +827,8 @@ still test for the blob: `beatData` has no "written but empty" state.
 
 **It writes playlists and five track fields, and only when you ask for it.**
 Without `--allow-writes` the library is opened read-only at the OS level and
-there is no tool that could write. With the flag, five write tools appear:
-four create playlists and add, remove and reorder their tracks, and
+there is no tool that could write. With the flag, seven write tools appear:
+six manage playlists, and
 `update_track_metadata` changes genre, comment, label, year and rating in
 Engine's database — and that is the whole list. Not a cue, a loop or a
 beatgrid; not a title, artist, album, play count or file path; not the tags
@@ -809,7 +856,7 @@ folders, or turned into a folder itself, and there are no set lists or
 suggested transitions. It answers questions about the collection and writes
 down the answer if you ask; the mixing is yours.
 
-**Schema 3.0.3 is read-only.** Write tools return `unsupported_schema`
+**Schema 3.0.3 supports playlist writes only.** Track metadata edits return `unsupported_schema`
 with `detail: "not_committed"` for this version. Libraries outside
 3.0.0 through 3.0.3 are listed with their version and cannot be read or edited.
 

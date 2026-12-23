@@ -2,6 +2,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
+import { engineStatus } from "./engine-status.js";
+import { Operations, ReplaceInput, writePlaylists } from "./store/playlist-batch.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   discoverLibraries,
@@ -135,7 +138,8 @@ const LIBRARY_SELECTION_NOTE =
  * without being wrong for one of the two.
  */
 const WRITE_LIBRARY_NOTE =
-  " With two or more supported libraries connected, this tool refuses with ambiguous_library " +
+  " Quit Engine DJ before writing. If process detection fails, writes are blocked. " +
+  "With two or more supported libraries connected, this tool refuses with ambiguous_library " +
   "rather than picking one, and lists them; nothing is written. That is so whatever their track " +
   "counts are -- the count never said which disk should change. Ask the user which one, then " +
   "retry with `library` set; do not pick for them, since one of them may be the drive they " +
@@ -444,16 +448,18 @@ export async function createServer(
    * left alone: they run far more often and a stale pick between two copies
    * is not worth a scan apiece.
    */
-  const selectForWrite = (requested?: string, expectUuid?: string): LibraryInfo | EngineError => {
+  const selectForWrite = (requested?: string, expectUuid?: string, kind: "playlist" | "metadata" = "playlist"): LibraryInfo | EngineError => {
     rescanLibraries();
     const lib = requested !== undefined ? namedWriteLibrary(knownList(), requested) : defaultForWrite();
     if (isEngineError(lib)) return forWritePath(lib);
     // Check both explicit and default targets before any tool can take a snapshot.
-    if (!lib.supported || !supportsWrites(lib.schema)) return forWritePath(unsupportedSchema(lib, "write"));
+    if (!lib.supported || !supportsWrites(lib.schema, kind)) {
+      return forWritePath(unsupportedSchema(lib, kind === "metadata" ? "metadata" : "write"));
+    }
     // After selection, as a check on whatever was chosen: `expect_library_uuid`
     // never picks a library, it only refuses one that is not what the caller
     // (usually an undo step being replayed) made its edit in.
-    return expectedLibrary(lib, expectUuid) ?? lib;
+    return expectedLibrary(lib, expectUuid) ?? engineStatus() ?? lib;
   };
 
   const defaultForWrite = (): LibraryInfo | EngineError => {
@@ -484,7 +490,25 @@ export async function createServer(
    * write path's own errors pass through unchanged; see forWritePath for why
    * `not_committed` is the truthful default for every other one.
    */
-  const writeReply = (value: unknown) => reply(isEngineError(value) ? forWritePath(value) : value);
+  const writeReply = (value: unknown) => {
+    if (isEngineError(value)) return reply(forWritePath(value));
+    if (value && typeof value === "object" && "dry_run" in value && value.dry_run) {
+      // Preview ids and inverse calls are not valid against the source.
+      const { undo, undo_complete, undo_note, backup_path, playlist_id, changes, ...rest } =
+        value as Record<string, unknown>;
+      const preview = Array.isArray(changes)
+        ? changes.map(({ title, action, before, after }) => ({ title, action, before, after }))
+        : undefined;
+      return reply({
+        ...rest, ready: true,
+        ...(preview ? { changes: preview } : {}),
+        ...(undo_complete === false ? { undo_complete, undo_note: changes
+          ? "Created playlists would need manual deletion in Engine DJ."
+          : "Some removed positions cannot be restored by undo." } : {}),
+      });
+    }
+    return reply(value);
+  };
 
   /**
    * Shared by the engine://libraries resource and the list_libraries tool so
@@ -619,6 +643,7 @@ export async function createServer(
         "name that matches several playlists is refused with every candidate's id and full path " +
         "rather than picked between -- names are unique only within a folder, so pass the full " +
         "`path` from get_playlists to disambiguate. " +
+        "The revision covers the entire ordered playlist on every page. Re-read if pages disagree. " +
         "Each row carries `position`, its 1-based place in the playlist. An entry whose track is " +
         "not in this library comes back as { position, entry_id, track_id, missing: true } and " +
         "keeps its slot, so entry_count still matches the playlist's own length; missing_count " +
@@ -723,7 +748,7 @@ export async function createServer(
       title: "List Engine DJ libraries",
       description:
         "List every discovered library, including ones whose schema is unsupported. " +
-        "supported means readable. write_schema_supported reports schema compatibility even when writes are disabled. " +
+        "supported means readable. write_schema_supported covers playlists, metadata_write_schema_supported covers tags, regardless of the launch flag. " +
         "Re-scans on every call, so a drive plugged in after this server started is visible " +
         "without a restart (the engine://libraries resource is a start-time snapshot). A " +
         "library seen before but not readable right now (e.g. Engine DJ is writing to it) " +
@@ -757,6 +782,10 @@ export async function createServer(
   // exactly the read-only server it saw before this feature existed, which is
   // what keeps the README's promise true by default.
   if (opts.allowWrites) {
+    const dry_run = z.boolean().optional().describe(
+      "Validate and simulate on a disposable snapshot. No changes, persistent backup or executable undo.",
+    );
+    const playlistArgs = { dry_run, library: LibraryArg, expect_library_uuid: ExpectLibraryUuidArg };
     server.registerTool(
       "create_playlist",
       {
@@ -764,7 +793,7 @@ export async function createServer(
         description:
           "Create a new playlist in this Engine DJ library from track ids returned by " +
           "search_tracks or get_tracks -- track_ids sets both membership and order. " +
-          "Unlike every other tool here, this WRITES to the library, so do not call it " +
+          "By default this WRITES to the library, so do not call it " +
           "speculatively: only call it once you actually intend to add the playlist. " +
           "To undo it, delete the playlist in Engine DJ -- Engine's own delete trigger and " +
           "cascade remove the playlist and its entries cleanly. " +
@@ -787,7 +816,7 @@ export async function createServer(
           "through but could not be verified. track_ids may be empty (an empty playlist); a " +
           "track id may appear at most once. " +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { ...CreatePlaylistInput.shape, library: LibraryArg, expect_library_uuid: ExpectLibraryUuidArg },
+        inputSchema: { ...CreatePlaylistInput.shape, ...playlistArgs },
         annotations: RW,
       },
       async (args) => {
@@ -834,7 +863,7 @@ export async function createServer(
           "last-resort recovery route for a damaged library, never an undo. " +
           UNDO_SCOPE_NOTE +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { ...AddTracksToPlaylistInput.shape, library: LibraryArg, expect_library_uuid: ExpectLibraryUuidArg },
+        inputSchema: { ...AddTracksToPlaylistInput.shape, ...playlistArgs },
         annotations: RW,
       },
       async (args) => {
@@ -880,7 +909,7 @@ export async function createServer(
           "discarding everything Engine DJ has recorded since -- not just this edit. " +
           UNDO_SCOPE_NOTE +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { ...RemoveTracksFromPlaylistInput.shape, library: LibraryArg, expect_library_uuid: ExpectLibraryUuidArg },
+        inputSchema: { ...RemoveTracksFromPlaylistInput.shape, ...playlistArgs },
         annotations: RW_DESTRUCTIVE,
       },
       async (args) => {
@@ -914,7 +943,7 @@ export async function createServer(
           "has recorded since -- not just this reorder. " +
           UNDO_SCOPE_NOTE +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { ...ReorderPlaylistInput.shape, library: LibraryArg, expect_library_uuid: ExpectLibraryUuidArg },
+        inputSchema: { ...ReorderPlaylistInput.shape, ...playlistArgs },
         annotations: RW_DESTRUCTIVE,
       },
       async (args) => {
@@ -927,11 +956,49 @@ export async function createServer(
     );
 
     server.registerTool(
+      "replace_playlist",
+      {
+        title: "Replace a playlist's tracks",
+        description: "Replace the complete order by playlist_id, preserving its name and location. " +
+          "Supply the revision from get_playlist_tracks. On playlist_changed, review changes before retrying. " +
+          "Unresolved entries block replacement. A successful edit returns an inverse replace_playlist call. " +
+          LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
+        inputSchema: { ...ReplaceInput.shape, ...playlistArgs },
+        annotations: RW_DESTRUCTIVE,
+      },
+      async ({ library, expect_library_uuid, dry_run, ...op }) => {
+        const lib = selectForWrite(library, expect_library_uuid);
+        if (isEngineError(lib)) return writeReply(lib);
+        return writeReply(await writePlaylists(lib.path, lib.uuid, [{ action: "replace", ...op }],
+          { backupDir: backupDirFor(), dryRun: dry_run }));
+      },
+    );
+
+    server.registerTool(
+      "batch_write_playlists",
+      {
+        title: "Create or replace playlists atomically",
+        description: "Apply up to 100 create or replace operations to one library in one transaction. " +
+          "Use each target once. Replacements require revision from get_playlist_tracks. " +
+          "A failed operation rolls back the batch. Undo replaces only, delete creations manually in Engine DJ. " +
+          LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
+        inputSchema: { operations: Operations, ...playlistArgs },
+        annotations: RW_DESTRUCTIVE,
+      },
+      async (args) => {
+        const lib = selectForWrite(args.library, args.expect_library_uuid);
+        if (isEngineError(lib)) return writeReply(lib);
+        return writeReply(await writePlaylists(lib.path, lib.uuid, args.operations,
+          { backupDir: backupDirFor(), dryRun: args.dry_run }));
+      },
+    );
+
+    server.registerTool(
       "update_track_metadata",
       {
         title: "Edit track tags",
         description:
-          "Change genre, comment, label, year or rating on tracks in this Engine DJ library -- the " +
+          "Requires metadata_write_schema_supported. Change genre, comment, label, year or rating -- the " +
           "values Engine shows in its columns. This WRITES to the library's database, not to the audio " +
           "files' tags. Each entry names a track by id (from search_tracks or get_tracks) and only the " +
           'fields to change; "" clears a text field; rating_stars is 0-5 (Engine stores 0-100). Up to ' +
@@ -958,7 +1025,7 @@ export async function createServer(
         // which is what refuses an unsupported schema for every other tool,
         // so selectForWrite refuses one itself (namedWriteLibrary,
         // defaultForWrite) and nothing here needs to.
-        const lib = selectForWrite(args.library, args.expect_library_uuid);
+        const lib = selectForWrite(args.library, args.expect_library_uuid, "metadata");
         if (isEngineError(lib)) return writeReply(lib);
         return writeReply(await runUpdateTrackMetadata(lib.path, lib.uuid, args as any, backupDirFor()));
       },

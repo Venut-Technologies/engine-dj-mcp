@@ -37,8 +37,8 @@ describe("README", () => {
     expect(readme).toContain("`stale_value`");
     expect(readme).toMatch(/not to the audio files' tags/);
     expect(readme).toMatch(/not `lastEditTime`/);
-    expect(readme).toMatch(/five tools appear/);
-    expect(readme).toMatch(/no track, cue or beatgrid is touched by these four/);
+    expect(readme).toMatch(/seven tools appear/);
+    expect(readme).toMatch(/No track, cue or beatgrid is touched by\s+these six/);
   });
 
   it("does not tell a reader that only playlists are ever written", () => {
@@ -46,7 +46,7 @@ describe("README", () => {
     // for two releases after update_track_metadata began writing both.
     expect(readme).not.toMatch(/four write tools/i);
     expect(readme).not.toMatch(/writes nothing but playlists/i);
-    expect(readme).toMatch(/five write tools appear/);
+    expect(readme).toMatch(/seven write tools appear/);
   });
 
   it("has install links that decode to the unpinned, read-only npx configuration", () => {
