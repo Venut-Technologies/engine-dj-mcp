@@ -1,3 +1,6 @@
+import { vi } from "vitest";
+// These tests write isolated fixtures even on a developer machine running Engine DJ.
+vi.mock("../src/engine-status.js", () => ({ engineStatus: () => undefined }));
 // tests/library-selection.test.ts
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -1102,9 +1105,11 @@ describe("a write naming a uuid two connected libraries share", () => {
     const writes = tools.filter((t) => t.annotations?.readOnlyHint === false).map((t) => t.name).sort();
     expect(writes).toEqual([
       "add_tracks_to_playlist",
+      "batch_write_playlists",
       "create_playlist",
       "remove_tracks_from_playlist",
       "reorder_playlist",
+      "replace_playlist",
       "update_track_metadata",
     ]);
     for (const name of writes) {
@@ -1395,7 +1400,7 @@ describe("every refusal a write tool returns fits the detail contract", () => {
     }
   });
 
-  it("reads 3.0.3 but refuses every write by default, path and uuid", async () => {
+  it("reads 3.0.3 but refuses metadata writes by default, path and uuid", async () => {
     const dir = join(root, "read-only-303");
     mkdirSync(dir);
     const mdb = makeLibrary(dir, { tracks: 4, schema: [3, 0, 3], uuid: "read-only" });
@@ -1403,12 +1408,13 @@ describe("every refusal a write tool returns fits the detail contract", () => {
     const client = await writeServer([dir]);
     const list = await client.callTool({ name: "list_libraries", arguments: {} });
     expect(list.structuredContent).toMatchObject({
-      libraries: [{ schema: "3.0.3", supported: true, write_schema_supported: false }],
+      libraries: [{ schema: "3.0.3", supported: true, write_schema_supported: true, metadata_write_schema_supported: false }],
     });
     const search = await client.callTool({ name: "search_tracks", arguments: {} });
     expect(search.structuredContent?.tracks).toHaveLength(4);
     for (const library of [undefined, mdb, "read-only"]) {
       for (const [name, args] of WRITES) {
+        if (name !== "update_track_metadata") continue;
         const result = await client.callTool({ name, arguments: { ...args, library } });
         expect(result.structuredContent, name).toMatchObject({
           error: "unsupported_schema", detail: "not_committed",

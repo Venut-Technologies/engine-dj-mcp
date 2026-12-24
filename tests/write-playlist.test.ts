@@ -1,3 +1,6 @@
+import { vi } from "vitest";
+// These tests write isolated fixtures even on a developer machine running Engine DJ.
+vi.mock("../src/engine-status.js", () => ({ engineStatus: () => undefined }));
 import { describe, it, expect, afterEach } from "vitest";
 import { mkdtempSync, rmSync, openSync, writeSync, closeSync, existsSync, readdirSync } from "node:fs";
 import { fork } from "node:child_process";
@@ -599,7 +602,11 @@ describe("createPlaylist", () => {
     // for -- committed_unverified, where the user may actually restore it --
     // that would overwrite their library with an unrelated one.
     const { dbPath, backupDir } = setup();
+    const db = new DatabaseSync(dbPath);
+    db.exec("UPDATE Information SET uuid = 'uuid-A'");
     const first: any = await createPlaylist(dbPath, "uuid-A", { title: "First", trackIds: [1] }, { backupDir });
+    db.exec("UPDATE Information SET uuid = 'uuid-B'");
+    db.close();
     const second: any = await createPlaylist(dbPath, "uuid-B", { title: "Second", trackIds: [2] }, { backupDir });
     expect(isEngineError(first)).toBe(false);
     expect(isEngineError(second)).toBe(false);

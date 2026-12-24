@@ -7,21 +7,23 @@ import { hasHotJournal } from "./store/connections.js";
 import { libraryCandidates, redactPath } from "./paths.js";
 
 // Read compatibility alone must never opt a new version into writes.
-const WRITABLE_SCHEMAS = ["3.0.0", "3.0.1", "3.0.2"] as const;
-export const SUPPORTED_SCHEMAS = [...WRITABLE_SCHEMAS, "3.0.3"] as const;
+const METADATA_SCHEMAS = ["3.0.0", "3.0.1", "3.0.2"] as const;
+const PLAYLIST_SCHEMAS = [...METADATA_SCHEMAS, "3.0.3"] as const;
+export const SUPPORTED_SCHEMAS = [...PLAYLIST_SCHEMAS] as const;
+export type WriteKind = "playlist" | "metadata";
 
-export function supportsWrites(schema: readonly number[]): boolean {
+export function supportsWrites(schema: readonly number[], kind: WriteKind = "playlist"): boolean {
   const version = schema.join(".");
-  return WRITABLE_SCHEMAS.some((candidate) => candidate === version);
+  return (kind === "playlist" ? PLAYLIST_SCHEMAS : METADATA_SCHEMAS).some((candidate) => candidate === version);
 }
 
 export function unsupportedSchema(
   lib: Pick<LibraryInfo, "schema" | "path">,
-  operation: "read" | "write" = "read",
+  operation: "read" | "write" | "metadata" = "read",
 ): EngineError {
-  const supported = operation === "write" ? WRITABLE_SCHEMAS : SUPPORTED_SCHEMAS;
+  const supported = operation === "metadata" ? METADATA_SCHEMAS : operation === "write" ? PLAYLIST_SCHEMAS : SUPPORTED_SCHEMAS;
   const versions = supported.join(", ").replace(/, ([^,]+)$/, " and $1");
-  const action = operation === "write" ? "writing" : "reading";
+  const action = operation === "read" ? "reading" : operation === "metadata" ? "writing track metadata" : "writing playlists";
   return err(
     "unsupported_schema",
     `Schema ${lib.schema.join(".")} at ${redactPath(lib.path)} is not supported for ${action}. Supported versions are ${versions}.`,

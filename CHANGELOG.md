@@ -14,9 +14,25 @@ commit that makes it.
 
 ### Added
 
-- Read libraries with schema 3.0.3. All five write tools still require
-  3.0.0 through 3.0.2. `list_libraries` now reports `write_schema_supported`
-  separately from read support.
+- Read and edit playlists on schema 3.0.3. Track metadata writes still
+  require 3.0.0–3.0.2. `list_libraries` reports playlist and metadata write
+  compatibility separately.
+- Preview all playlist operations with `dry_run`, replace a playlist using
+  its current revision, or create and replace several lists atomically
+  with `batch_write_playlists`.
+
+### Changed
+
+- Write tools now refuse while Engine DJ or OfflineAnalyzer is running or
+  when process detection fails. Quit Engine DJ before writing.
+
+### Fixed
+
+- Reject unknown write arguments before executing a tool, including misspelled
+  preview flags and unsupported `dry_run` on metadata edits.
+- Verify the original ordered track identities before undoing a replacement.
+  A changed ID mapping now blocks the undo and rolls back any earlier
+  operations in the same batch.
 
 ## [0.18.0] - 2026-10-17
 

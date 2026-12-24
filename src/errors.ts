@@ -24,6 +24,10 @@ export const ERROR_CODES = [
   // dispatcher rejects a call to an unregistered tool name before any
   // handler in this project runs, so this project never gets the chance to
   // report that condition itself.
+  "engine_running",
+  "engine_status_unknown",
+  "playlist_changed",
+  "missing_playlist_tracks",
   "playlist_exists",
   "unknown_track",
   "duplicate_track",
@@ -66,6 +70,8 @@ export interface EngineError {
    * them to decide whether their library changed.
    */
   detail?: string;
+  missing_positions?: number[];
+  operation_index?: number;
   retry_after_ms?: number;
   /**
    * Path to a pre-write snapshot the caller can restore from. Only ever set

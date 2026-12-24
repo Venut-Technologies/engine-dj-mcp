@@ -29,17 +29,16 @@ code, the README says what was measured and when.
    by a `PRAGMA` that a query could turn back off.
 2. **Without `--allow-writes` the server has no tool that can write.** The write
    tools are not registered at all, so there is nothing for a model to call and
-   nothing to talk it out of: the server offers 9 tools instead of 14. No file is
+   nothing to talk it out of: the server offers 9 tools instead of 16. No file is
    created inside your `Engine Library` folder in that mode.
-3. **A write changes only the rows the tool documents.** The five write tools
+3. **A write changes only the rows the tool documents.** The seven write tools
    touch `Playlist`, `PlaylistEntity` and `Track` rows and nothing else: no cue,
    beatgrid, play count, title, artist, album, file path, or audio file is ever
    written, and `update_track_metadata` writes only genre, comment, label, year
    and rating on the tracks it was given.
-4. **Every write is reversible, and says so when it is not.** Each result carries
-   `undo` — the exact tool call that reverses that edit — and `undo_complete`. The
-   one edit that cannot be reversed, removing a playlist entry whose track is
-   missing from the library, returns `undo_complete: false` and names the
+4. **Every write is reversible, and says so when it is not.** Creation requires manual deletion in Engine DJ. Each edit to an existing list carries
+   `undo` — the exact tool call that reverses that edit — and `undo_complete`. Removing a playlist entry whose track is
+   missing from the library returns `undo_complete: false` and names the
    positions rather than reporting a clean undo it cannot deliver.
 5. **The whole database is snapshotted before the first write of a session.**
    Snapshots live in `~/.engine-dj-mcp/backups/`, outside your `Engine Library`

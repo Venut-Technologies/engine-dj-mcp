@@ -1,3 +1,6 @@
+import { vi } from "vitest";
+// These tests write isolated fixtures even on a developer machine running Engine DJ.
+vi.mock("../src/engine-status.js", () => ({ engineStatus: () => undefined }));
 // tests/write-tool.test.ts
 import { describe, it, expect, afterEach } from "vitest";
 import { mkdtempSync, rmSync, readdirSync, existsSync } from "node:fs";

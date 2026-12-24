@@ -60,6 +60,8 @@ const EXPECTED: Record<string, Hints> = {
   add_tracks_to_playlist: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   remove_tracks_from_playlist: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   reorder_playlist: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  replace_playlist: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  batch_write_playlists: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   update_track_metadata: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 };
 

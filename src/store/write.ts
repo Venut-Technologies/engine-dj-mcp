@@ -10,7 +10,9 @@
 // as well. Writes therefore get their own short-lived connection here:
 // validate read-only, snapshot, open, take the write lock, one transaction,
 // verify, commit, check, close.
-import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import {
   err,
@@ -20,7 +22,8 @@ import {
   COMMITTED_UNVERIFIED,
   type EngineError,
 } from "../errors.js";
-import { supportsWrites, unsupportedSchema } from "../discovery.js";
+import { engineStatus } from "../engine-status.js";
+import { supportsWrites, unsupportedSchema, type WriteKind } from "../discovery.js";
 import { snapshotLibrary } from "./backup.js";
 import { hasHotJournal } from "./connections.js";
 import { redactPath } from "../paths.js";
@@ -30,7 +33,7 @@ export interface CreatePlaylistResult {
   title: string;
   tracks_added: number;
   library: LibraryRef;
-  backup_path: string;
+  backup_path?: string;
 }
 
 /**
@@ -78,7 +81,7 @@ export interface EditResult {
   /** Set only when `undo_complete` is false: which positions have no way back, and why. */
   undo_note?: string;
   library: LibraryRef;
-  backup_path: string;
+  backup_path?: string;
 }
 
 /** One step of the tool call that would undo an edit, in the shape a client replays it. */
@@ -166,7 +169,7 @@ async function sessionSnapshot(
  * explicit and tested against re-originated rows: the naive version is
  * invisible in normal use and wrong on any library that has travelled.
  */
-function resolveOrigins(db: DatabaseSync, trackIds: number[]): OriginRef[] | EngineError {
+export function resolveOrigins(db: DatabaseSync, trackIds: number[]): OriginRef[] | EngineError {
   const seen = new Set<number>();
   for (const id of trackIds) {
     if (seen.has(id)) {
@@ -245,9 +248,7 @@ export function walkFrom(db: DatabaseSync, listId: number, headId: number): Orig
  * One playlist's `PlaylistEntity` rows, in the shape `checkChain` wants: an
  * entry id and the id it links to (0 for "links to nothing").
  *
- * Shared by every op that edits an *existing* playlist's entries --
- * createPlaylist never calls this, because it builds a chain from nothing
- * rather than reading one back.
+ * Used to validate the chain both before edits and after inserting a list.
  */
 export function readChain(db: DatabaseSync, listId: number): { id: number; next: number }[] {
   return db
@@ -557,6 +558,8 @@ export async function withWriteTransaction<T extends object>(
   subject: string,
   opts: {
     backupDir: string;
+    kind?: WriteKind;
+    dryRun?: boolean;
     /**
      * Test seam only. Runs after the snapshot and before the write connection
      * opens -- the window in which Engine DJ can still change a row this call
@@ -565,7 +568,7 @@ export async function withWriteTransaction<T extends object>(
     beforeLock?: () => void;
   },
   body: (db: DatabaseSync) => T | EngineError,
-): Promise<(T & { library: LibraryRef; backup_path: string }) | EngineError> {
+): Promise<(T & { library: LibraryRef; backup_path?: string }) | EngineError> {
   // Snapshot here, before the write connection is even opened, not after
   // BEGIN IMMEDIATE. Taking it with RESERVED held meant a full-database copy
   // -- tens of seconds on a multi-gigabyte USB library -- ran while every
@@ -581,43 +584,61 @@ export async function withWriteTransaction<T extends object>(
   // nothing is evicted. The hot-journal check and the read-only pre-check
   // that ran before this was ever called still run first, so a call doomed
   // by either of those still never copies anything.
-  const snapshot = await sessionSnapshot(mdbPath, uuid, opts.backupDir);
-  // snapshotLibrary sets no detail of its own (src/store/backup.ts); this is
-  // still a pre-commit failure, so the discriminator applies here too.
-  if (typeof snapshot !== "string") return { ...snapshot, detail: NOT_COMMITTED };
-  const backupPath = snapshot;
-  opts.beforeLock?.();
-
+  const blocked = engineStatus();
+  if (blocked) return blocked;
+  // A preview exercises the same SQL (including Engine triggers), but the
+  // only writable handle is on a private, disposable SQLite snapshot.
+  let scratch: string | undefined;
+  let backupPath = "";
   let db: DatabaseSync | undefined;
   let open = false;
   let commit: CommitState = "not yet";
   try {
-    db = new DatabaseSync(mdbPath);
+    if (opts.dryRun) scratch = mkdtempSync(join(tmpdir(), "engine-preview-"));
+    const snapshot = scratch
+      ? await snapshotLibrary(mdbPath, "preview", scratch)
+      : await sessionSnapshot(mdbPath, uuid, opts.backupDir);
+    if (typeof snapshot !== "string") return { ...snapshot, detail: NOT_COMMITTED };
+    backupPath = snapshot;
+    opts.beforeLock?.();
+    db = new DatabaseSync(scratch ? snapshot : mdbPath);
     open = true;
     db.exec("PRAGMA foreign_keys = ON");
     db.exec("BEGIN IMMEDIATE");
 
+    const running = engineStatus();
+    if (running) { rollback(db); return running; }
+
     // A migration or drive swap can happen while the snapshot is copied.
-    // Recheck on the locked connection shared by all five write tools.
+    // Recheck on the locked connection shared by all write tools.
     const row = db.prepare(
-      "SELECT schemaVersionMajor, schemaVersionMinor, schemaVersionPatch FROM Information LIMIT 1",
+      "SELECT uuid, schemaVersionMajor, schemaVersionMinor, schemaVersionPatch FROM Information LIMIT 1",
     ).get();
     const schema: [number, number, number] = [
       Number(row?.schemaVersionMajor ?? 0),
       Number(row?.schemaVersionMinor ?? 0),
       Number(row?.schemaVersionPatch ?? 0),
     ];
-    if (!supportsWrites(schema)) {
+    if (!supportsWrites(schema, opts.kind)) {
       rollback(db);
-      return { ...unsupportedSchema({ path: mdbPath, schema }, "write"), detail: NOT_COMMITTED };
+      return { ...unsupportedSchema({ path: mdbPath, schema }, opts.kind === "metadata" ? "metadata" : "write"), detail: NOT_COMMITTED };
     }
 
+    if (String(row?.uuid).toLowerCase() !== uuid.toLowerCase()) {
+      rollback(db);
+      return err("library_not_found", "The library changed while preparing this write. Select it again.",
+        { detail: NOT_COMMITTED });
+    }
     const result = body(db);
     if (isEngineError(result)) {
       rollback(db);
       return result;
     }
 
+    if (scratch) {
+      rollback(db);
+      return { ...result, dry_run: true, library: { uuid, path: redactPath(mdbPath) } };
+    }
     commit = "maybe";
     db.exec("COMMIT");
     commit = "yes";
@@ -668,6 +689,14 @@ export async function withWriteTransaction<T extends object>(
     } catch {
       /* already closed */
     }
+    if (scratch) {
+      try {
+        rmSync(scratch, { recursive: true, force: true, maxRetries: 2 });
+      } catch {
+        return err("library_unreadable", "Could not remove the temporary preview directory at " + redactPath(scratch),
+          { detail: NOT_COMMITTED });
+      }
+    }
   }
 }
 
@@ -675,7 +704,7 @@ export async function createPlaylist(
   mdbPath: string,
   uuid: string,
   input: { title: string; trackIds: number[] },
-  opts: { backupDir: string },
+  opts: { backupDir: string; dryRun?: boolean },
 ): Promise<CreatePlaylistResult | EngineError> {
   const title = input.title.trim();
   if (!title) return err("invalid_argument", "A playlist needs a non-empty title.", { detail: NOT_COMMITTED });
@@ -728,63 +757,55 @@ export async function createPlaylist(
     }
   }
   if (!Array.isArray(refs)) return refs;
-  const trackRefs = refs;
-
   return withWriteTransaction(mdbPath, uuid, title, opts, (db) => {
-    // nextListId = 0 appends: Engine's own insert triggers move the tail
-    // marker off the previous last row and point it at this one.
-    const ins = db
-      .prepare(
-        `INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, isExplicitlyExported)
-         VALUES (?, 0, 1, 0, datetime('now'), 0)`,
-      )
-      .run(title);
-    const listId = Number(ins.lastInsertRowid);
-
-    // One row at a time, linked by the id the insert actually returned.
-    // A single INSERT ... SELECT ... ORDER BY would depend on SQLite
-    // assigning AUTOINCREMENT in sort order, which it does today and does not
-    // promise; the failure mode is a playlist with the right tracks in the
-    // wrong order, which looks like success.
-    const insEntity = db.prepare(
-      `INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId, membershipReference)
-       VALUES (?, ?, ?, 0, 0)`,
-    );
-    const link = db.prepare("UPDATE PlaylistEntity SET nextEntityId = ? WHERE id = ?");
-    const ids: number[] = [];
-    for (const ref of trackRefs) {
-      ids.push(Number(insEntity.run(listId, ref.trackId, ref.uuid).lastInsertRowid));
-    }
-    for (let i = 0; i + 1 < ids.length; i++) link.run(ids[i + 1], ids[i]);
-
-    // No foreign-key gate here, though spec §6.3 asks for one. PlaylistEntity
-    // carries exactly one foreign key -- listId -> Playlist(id) -- it is not
-    // DEFERRABLE, and this connection sets PRAGMA foreign_keys = ON, so a bad
-    // listId is refused by SQLite at the INSERT above and never reaches a
-    // check. The listId asked about would in any case be the one this
-    // transaction just inserted, which exists by construction. A gate whose
-    // condition cannot become true is not a safety net; it reads as one,
-    // which is worse than its absence. (`PRAGMA foreign_key_check(...)` is
-    // not the alternative: it reports every orphan in the table, so a
-    // PlaylistEntity row left behind by some earlier deleted playlist would
-    // fail every create_playlist call on that library forever, blaming this
-    // write for damage that predates it.)
-    if (ids.length > 0 && !sameOrder(walkFrom(db, listId, ids[0]!), trackRefs)) {
-      rollback(db);
-      return err(
-        "library_unreadable",
-        `The entry chain for "${title}" did not read back as written; nothing was changed.`,
-        { detail: NOT_COMMITTED },
-      );
-    }
-    // No check that exactly one Playlist row has nextListId = 0: the schema's
-    // own C_NEXT_LIST_ID_UNIQUE_FOR_PARENT constraint already permits at most
-    // one per parent, and this insert always uses nextListId = 0, so more
-    // than one tail is not a state this transaction can produce. Restating
-    // that as a runtime check would be a tautology, not a safety net.
-
-    return { playlist_id: listId, title, tracks_added: trackRefs.length };
+    const current = resolveOrigins(db, input.trackIds);
+    return isEngineError(current) ? current : insertPlaylist(db, title, current);
   });
+}
+
+export function insertPlaylist(db: DatabaseSync, title: string, trackRefs: OriginRef[]) {
+  // nextListId = 0 appends: Engine's own insert triggers move the tail
+  // marker off the previous last row and point it at this one.
+  const ins = db
+    .prepare(
+      `INSERT INTO Playlist (title, parentListId, isPersisted, nextListId, lastEditTime, isExplicitlyExported)
+       VALUES (?, 0, 1, 0, datetime('now'), 0)`,
+    )
+    .run(title);
+  const listId = Number(ins.lastInsertRowid);
+
+  const failure = insertEntries(db, listId, title, trackRefs);
+  if (failure) return failure;
+  return { playlist_id: listId, title, tracks_added: trackRefs.length };
+}
+
+export function insertEntries(db: DatabaseSync, listId: number, title: string, trackRefs: OriginRef[]) {
+  // One row at a time, linked by the id the insert actually returned.
+  // A single INSERT ... SELECT ... ORDER BY would depend on SQLite
+  // assigning AUTOINCREMENT in sort order, which it does today and does not
+  // promise; the failure mode is a playlist with the right tracks in the
+  // wrong order, which looks like success.
+  const insEntity = db.prepare(
+    `INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId, membershipReference)
+     VALUES (?, ?, ?, 0, 0)`,
+  );
+  const link = db.prepare("UPDATE PlaylistEntity SET nextEntityId = ? WHERE id = ?");
+  const ids: number[] = [];
+  for (const ref of trackRefs) {
+    ids.push(Number(insEntity.run(listId, ref.trackId, ref.uuid).lastInsertRowid));
+  }
+  for (let i = 0; i + 1 < ids.length; i++) link.run(ids[i + 1], ids[i]);
+
+  const chain = gateChain(db, listId);
+  if (!chain.ok || chain.order.length !== ids.length ||
+      (ids.length > 0 && !sameOrder(walkFrom(db, listId, chain.order[0]!), trackRefs))) {
+    rollback(db);
+    return err(
+      "library_unreadable",
+      `The entry chain for "${title}" did not read back as written; nothing was changed.`,
+      { detail: NOT_COMMITTED },
+    );
+  }
 }
 
 /** Where `addTracksToPlaylist`'s `at` can put the new run. */
@@ -839,7 +860,7 @@ export async function addTracksToPlaylist(
   mdbPath: string,
   uuid: string,
   input: { listId: number; trackIds: number[]; at: InsertAt },
-  opts: { backupDir: string },
+  opts: { backupDir: string; dryRun?: boolean },
 ): Promise<EditResult | EngineError> {
   const { listId, trackIds, at } = input;
   // Not a playlist title -- there isn't one here -- but the same role: what
@@ -948,9 +969,9 @@ export async function addTracksToPlaylist(
       }
     }
   }
-  const trackRefs = refs;
-
   return withWriteTransaction(mdbPath, uuid, subject, opts, (db) => {
+    const trackRefs = resolveOrigins(db, trackIds);
+    if (isEngineError(trackRefs)) return trackRefs;
     // The chain read in the pre-check is re-read here: BEGIN IMMEDIATE is
     // the first moment nothing else can change it, and gating on a chain
     // read before the lock would be gating on a stale one.
@@ -1166,7 +1187,7 @@ export async function removeTracksFromPlaylist(
   mdbPath: string,
   uuid: string,
   input: { listId: number; positions: number[]; expectTrackIds?: (number | null)[] },
-  opts: { backupDir: string },
+  opts: { backupDir: string; dryRun?: boolean },
 ): Promise<EditResult | EngineError> {
   const { listId, positions, expectTrackIds } = input;
   const subject = `playlist ${listId}`;
@@ -1420,7 +1441,7 @@ export async function reorderPlaylist(
   mdbPath: string,
   uuid: string,
   input: { listId: number; order: number[] },
-  opts: { backupDir: string },
+  opts: { backupDir: string; dryRun?: boolean },
 ): Promise<EditResult | EngineError> {
   const { listId, order: requestedOrder } = input;
   const subject = `playlist ${listId}`;
@@ -1538,6 +1559,7 @@ export async function reorderPlaylist(
 
     return {
       playlist_id: listId,
+      ...(opts.dryRun ? { tracks_moved: requestedOrder.filter((pos, i) => pos !== i + 1).length } : {}),
       undo: [{ tool: "reorder_playlist", arguments: { playlist_id: listId, order: inverse } }],
       undo_complete: true,
     };

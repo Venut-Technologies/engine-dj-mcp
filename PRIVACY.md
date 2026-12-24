@@ -14,6 +14,9 @@ claim against the code.
   `missing_files` and `path_form_mismatch` checks ask the file system whether
   each track's file is there. No audio is opened or read.
 
+- **Process names during write checks.** The server checks locally for Engine DJ
+  and OfflineAnalyzer. It does not send the process list to the client.
+
 ## What it sends, and to whom
 
 - **The server itself makes no network connections.** It talks to your AI
@@ -43,6 +46,9 @@ claim against the code.
   a session (ten kept per library); and, for the length of one transaction,
   SQLite's own `m.db-journal` next to `m.db`. The exact rows each tool may
   touch are listed in [PRINCIPLES.md](./PRINCIPLES.md) and in the README.
+- **Playlist previews** use a private copy of the database in the system
+  temporary directory, removed after the preview. An interrupted process
+  may leave a temporary copy behind.
 - **One line to your AI app's log** at startup, saying whether writes are
   enabled. Error messages go to the same log.
 

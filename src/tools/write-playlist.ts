@@ -26,10 +26,10 @@ export const CreatePlaylistInput = z.object({
 export async function runCreatePlaylist(
   mdbPath: string,
   uuid: string,
-  args: { title: string; track_ids: number[] },
+  args: { dry_run?: boolean; title: string; track_ids: number[] },
   backupDir: string,
 ): Promise<CreatePlaylistResult | EngineError> {
-  return createPlaylist(mdbPath, uuid, { title: args.title, trackIds: args.track_ids }, { backupDir });
+  return createPlaylist(mdbPath, uuid, { title: args.title, trackIds: args.track_ids }, { backupDir, dryRun: args.dry_run });
 }
 
 /** playlist_id/playlist_name, shared verbatim by every edit tool's schema below. */
@@ -54,7 +54,7 @@ const PlaylistSelectorShape = {
 const InsertAtInput = z.union([
   z.literal("start"),
   z.literal("end"),
-  z.object({
+  z.strictObject({
     after_position: z
       .number()
       .int()
@@ -111,12 +111,12 @@ export async function runAddTracksToPlaylist(
   qp: QueryProcess,
   mdbPath: string,
   uuid: string,
-  args: { playlist_id?: number; playlist_name?: string; track_ids: number[]; at: InsertAt },
+  args: { dry_run?: boolean; playlist_id?: number; playlist_name?: string; track_ids: number[]; at: InsertAt },
   backupDir: string,
 ): Promise<EditResult | EngineError> {
   const listId = await resolveListId(qp, args);
   if (isEngineError(listId)) return listId;
-  return addTracksToPlaylist(mdbPath, uuid, { listId, trackIds: args.track_ids, at: args.at }, { backupDir });
+  return addTracksToPlaylist(mdbPath, uuid, { listId, trackIds: args.track_ids, at: args.at }, { backupDir, dryRun: args.dry_run });
 }
 
 export const RemoveTracksFromPlaylistInput = z.object({
@@ -143,6 +143,7 @@ export async function runRemoveTracksFromPlaylist(
   mdbPath: string,
   uuid: string,
   args: {
+    dry_run?: boolean;
     playlist_id?: number;
     playlist_name?: string;
     positions: number[];
@@ -156,7 +157,7 @@ export async function runRemoveTracksFromPlaylist(
     mdbPath,
     uuid,
     { listId, positions: args.positions, expectTrackIds: args.expect_track_ids },
-    { backupDir },
+    { backupDir, dryRun: args.dry_run },
   );
 }
 
@@ -176,10 +177,10 @@ export async function runReorderPlaylist(
   qp: QueryProcess,
   mdbPath: string,
   uuid: string,
-  args: { playlist_id?: number; playlist_name?: string; order: number[] },
+  args: { dry_run?: boolean; playlist_id?: number; playlist_name?: string; order: number[] },
   backupDir: string,
 ): Promise<EditResult | EngineError> {
   const listId = await resolveListId(qp, args);
   if (isEngineError(listId)) return listId;
-  return reorderPlaylist(mdbPath, uuid, { listId, order: args.order }, { backupDir });
+  return reorderPlaylist(mdbPath, uuid, { listId, order: args.order }, { backupDir, dryRun: args.dry_run });
 }

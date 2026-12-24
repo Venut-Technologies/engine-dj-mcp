@@ -133,7 +133,7 @@ export async function updateTrackMetadata(
     };
   }
 
-  return withWriteTransaction(mdbPath, uuid, subject, opts, (db) => {
+  return withWriteTransaction(mdbPath, uuid, subject, { ...opts, kind: "metadata" }, (db) => {
     // Under BEGIN IMMEDIATE. Engine may have changed any of these rows while
     // the snapshot was being copied; what is read here decides (spec §6.5).
     const rows = readRows(db, ids);
