@@ -26,6 +26,14 @@ commit that makes it.
 - Write tools now refuse while Engine DJ or OfflineAnalyzer is running or
   when process detection fails. Quit Engine DJ before writing.
 
+### Fixed
+
+- Reject unknown write arguments before executing a tool, including misspelled
+  preview flags and unsupported `dry_run` on metadata edits.
+- Verify the original ordered track identities before undoing a replacement.
+  A changed ID mapping now blocks the undo and rolls back any earlier
+  operations in the same batch.
+
 ## [0.18.0] - 2026-10-17
 
 ### Added

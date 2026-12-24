@@ -54,7 +54,7 @@ const PlaylistSelectorShape = {
 const InsertAtInput = z.union([
   z.literal("start"),
   z.literal("end"),
-  z.object({
+  z.strictObject({
     after_position: z
       .number()
       .int()

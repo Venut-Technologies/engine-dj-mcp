@@ -194,3 +194,69 @@ it("does not discard nonstandard membership references", async () => {
   expect(await call("replace_playlist", { playlist_id: 1, revision, track_ids: [] }))
     .toMatchObject({ error: "invalid_argument", detail: "not_committed" });
 });
+
+it("rejects misspelled preview flags on every playlist tool before taking a snapshot", async () => {
+  const { revision } = await read();
+  const original = readFileSync(path);
+  const selector = { playlist_id: 1 };
+  for (const [name, args] of [
+    ["create_playlist", { title: "Preview", track_ids: [1] }],
+    ["add_tracks_to_playlist", { ...selector, track_ids: [3] }],
+    ["remove_tracks_from_playlist", { ...selector, positions: [1] }],
+    ["reorder_playlist", { ...selector, order: [2, 1] }],
+    ["replace_playlist", { ...selector, revision, track_ids: [] }],
+    ["batch_write_playlists", { operations: [create] }],
+  ] as const) {
+    const result = await client.callTool({ name, arguments: { ...args, dryRun: true } });
+    expect(result.isError, name).toBe(true);
+    expect(JSON.stringify(result.content), name).toContain("dryRun");
+    expect(readFileSync(path).equals(original), name).toBe(true);
+  }
+  expect(existsSync(backupDir)).toBe(false);
+});
+
+it("rejects misplaced preview flags inside insertion options", async () => {
+  const result = await client.callTool({
+    name: "add_tracks_to_playlist",
+    arguments: { playlist_id: 1, track_ids: [3], at: { after_position: 1, dry_run: true } },
+  });
+  expect(result.isError).toBe(true);
+  expect(existsSync(backupDir)).toBe(false);
+});
+
+it.each([0, 1, 2])("rejects dry_run on metadata even on writable schema 3.0.%i", async patch => {
+  sql("UPDATE Information SET schemaVersionPatch = " + patch);
+  const original = readFileSync(path);
+  const result = await client.callTool({
+    name: "update_track_metadata",
+    arguments: { updates: [{ id: 2, genre: "Preview" }], dry_run: true },
+  });
+  expect(result.isError).toBe(true);
+  expect(JSON.stringify(result.content)).toContain("dry_run");
+  expect(readFileSync(path).equals(original)).toBe(true);
+  expect(existsSync(backupDir)).toBe(false);
+});
+
+it.each(["replace_playlist", "batch_write_playlists"])(
+  "blocks undo from %s if a removed track's local id now names another origin", async name => {
+    const original = await read();
+    const op = { playlist_id: 1, revision: original.revision, track_ids: [3] };
+    const result = await call(name, name === "replace_playlist" ? op : { operations: [{ action: "replace", ...op }] });
+    const [inverse] = result.undo;
+    expect(inverse.arguments.expect_result_revision).toBe(original.revision);
+    sql("UPDATE Track SET originDatabaseUuid='other', originTrackId=701 WHERE id=1");
+    const before = readFileSync(path);
+    for (const dry_run of [true, false]) {
+      const refused = await call(inverse.tool, { ...inverse.arguments, dry_run });
+      expect(refused).toMatchObject({ error: "playlist_changed", detail: "not_committed" });
+      expect(readFileSync(path).equals(before)).toBe(true);
+    }
+    const { library, expect_library_uuid, ...args } = inverse.arguments;
+    const batch = await call("batch_write_playlists", {
+      library, expect_library_uuid, operations: [create, { action: "replace", ...args }],
+    });
+    expect(batch).toMatchObject({ error: "playlist_changed", operation_index: 2, detail: "not_committed" });
+    expect(readFileSync(path).equals(before)).toBe(true);
+    expect((await read()).tracks.map(t => t.id)).toEqual([3]);
+  },
+);

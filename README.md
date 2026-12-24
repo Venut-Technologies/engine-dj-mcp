@@ -287,7 +287,12 @@ server checks staleness itself before answering.
 
 ### Previewing playlist changes
 
-Pass `dry_run: true` to any of the six playlist tools below. The server
+Pass `dry_run: true` to any of the six playlist tools below. Write tools
+reject unknown arguments before taking a snapshot. For example, `dryRun`
+is invalid, and `update_track_metadata` rejects `dry_run` because it has
+no preview mode.
+
+The server
 runs the same operation on a private temporary SQLite copy, rolls it back,
 then removes the copy. This needs space for a full database. A successful
 preview has `dry_run: true` and `ready: true`. It returns no actionable undo,
@@ -314,6 +319,13 @@ The playlist keeps its ID, name, parent, children and sidebar position.
 Entry IDs may change. The result includes a `changes` array with before
 and after counts and the resulting revision. Replay the returned `undo`
 steps to restore membership and order. Identical orders need no undo.
+
+Each replacement undo includes `expect_result_revision`, the revision of
+the original ordered track origins. The server checks that the requested
+IDs still resolve to that order before changing any entries. If an import
+has reassigned an ID, the undo can fail with `playlist_changed` even when
+the current playlist is unchanged. Review the tracks. Keep the guard
+intact when replaying an undo.
 
 ### `batch_write_playlists`
 

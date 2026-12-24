@@ -785,6 +785,8 @@ export async function createServer(
     const dry_run = z.boolean().optional().describe(
       "Validate and simulate on a disposable snapshot. No changes, persistent backup or executable undo.",
     );
+    // Reject unknown arguments before a handler runs. Stripping a misspelled
+    // preview flag silently turns a preview request into a committed write.
     const playlistArgs = { dry_run, library: LibraryArg, expect_library_uuid: ExpectLibraryUuidArg };
     server.registerTool(
       "create_playlist",
@@ -816,7 +818,7 @@ export async function createServer(
           "through but could not be verified. track_ids may be empty (an empty playlist); a " +
           "track id may appear at most once. " +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { ...CreatePlaylistInput.shape, ...playlistArgs },
+        inputSchema: z.strictObject({ ...CreatePlaylistInput.shape, ...playlistArgs }),
         annotations: RW,
       },
       async (args) => {
@@ -863,7 +865,7 @@ export async function createServer(
           "last-resort recovery route for a damaged library, never an undo. " +
           UNDO_SCOPE_NOTE +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { ...AddTracksToPlaylistInput.shape, ...playlistArgs },
+        inputSchema: z.strictObject({ ...AddTracksToPlaylistInput.shape, ...playlistArgs }),
         annotations: RW,
       },
       async (args) => {
@@ -909,7 +911,7 @@ export async function createServer(
           "discarding everything Engine DJ has recorded since -- not just this edit. " +
           UNDO_SCOPE_NOTE +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { ...RemoveTracksFromPlaylistInput.shape, ...playlistArgs },
+        inputSchema: z.strictObject({ ...RemoveTracksFromPlaylistInput.shape, ...playlistArgs }),
         annotations: RW_DESTRUCTIVE,
       },
       async (args) => {
@@ -943,7 +945,7 @@ export async function createServer(
           "has recorded since -- not just this reorder. " +
           UNDO_SCOPE_NOTE +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { ...ReorderPlaylistInput.shape, ...playlistArgs },
+        inputSchema: z.strictObject({ ...ReorderPlaylistInput.shape, ...playlistArgs }),
         annotations: RW_DESTRUCTIVE,
       },
       async (args) => {
@@ -963,7 +965,7 @@ export async function createServer(
           "Supply the revision from get_playlist_tracks. On playlist_changed, review changes before retrying. " +
           "Unresolved entries block replacement. A successful edit returns an inverse replace_playlist call. " +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { ...ReplaceInput.shape, ...playlistArgs },
+        inputSchema: z.strictObject({ ...ReplaceInput.shape, ...playlistArgs }),
         annotations: RW_DESTRUCTIVE,
       },
       async ({ library, expect_library_uuid, dry_run, ...op }) => {
@@ -982,7 +984,7 @@ export async function createServer(
           "Use each target once. Replacements require revision from get_playlist_tracks. " +
           "A failed operation rolls back the batch. Undo replaces only, delete creations manually in Engine DJ. " +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { operations: Operations, ...playlistArgs },
+        inputSchema: z.strictObject({ operations: Operations, ...playlistArgs }),
         annotations: RW_DESTRUCTIVE,
       },
       async (args) => {
@@ -1016,7 +1018,7 @@ export async function createServer(
           "refresh_index cannot help until Engine lets go. " +
           TRACK_UNDO_NOTE +
           LIBRARY_SELECTION_NOTE + WRITE_LIBRARY_NOTE,
-        inputSchema: { ...UpdateTrackMetadataInput.shape, library: LibraryArg, expect_library_uuid: ExpectLibraryUuidArg },
+        inputSchema: z.strictObject({ ...UpdateTrackMetadataInput.shape, library: LibraryArg, expect_library_uuid: ExpectLibraryUuidArg }),
         annotations: RW_OVERWRITE,
       },
       async (args) => {

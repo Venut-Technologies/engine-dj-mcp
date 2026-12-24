@@ -10,9 +10,13 @@ import {
 } from "./write.js";
 
 const ids = z.array(z.number().int().positive()).max(10_000);
+const revisionToken = z.string().regex(/^[a-f0-9]{64}$/);
 export const ReplaceInput = z.object({
   playlist_id: z.number().int().positive(),
-  revision: z.string().regex(/^[a-f0-9]{64}$/).describe("Current revision from get_playlist_tracks."),
+  revision: revisionToken.describe("Current revision from get_playlist_tracks."),
+  expect_result_revision: revisionToken.optional().describe(
+    "Undo guard for the desired ordered track origins. On conflict, stop and review the tracks.",
+  ),
   track_ids: ids.describe("Complete desired order of local track ids, including tracks to keep."),
 });
 export const Operations = z.array(z.discriminatedUnion("action", [
@@ -89,13 +93,20 @@ function applyOne(db: DatabaseSync, op: Operation, undo: UndoStep[]): Change | E
     return err("invalid_argument", "Cannot restore nonstandard playlist membership references.");
   }
   const revision = playlistRevision(id, desired);
+  // The current list can be unchanged while a track removed by the original
+  // edit has been re-imported under a different origin. Check the target too,
+  // under the same lock, before deleting entries or accepting a no-op.
+  if (op.expect_result_revision !== undefined && revision !== op.expect_result_revision) {
+    return err("playlist_changed",
+      "The requested track ids no longer resolve to the expected origins. Review the tracks before retrying.");
+  }
   if (revision !== op.revision) {
     db.prepare("DELETE FROM PlaylistEntity WHERE listId=?").run(id);
     const failure = insertEntries(db, id, title, refs);
     if (failure) return failure;
     db.prepare("UPDATE Playlist SET lastEditTime=datetime('now') WHERE id=?").run(id);
     undo.push({ tool: "replace_playlist", arguments: {
-      playlist_id: id, revision, track_ids: old.map(e => e.localId),
+      playlist_id: id, revision, expect_result_revision: op.revision, track_ids: old.map(e => e.localId),
     } });
   }
   return { action: op.action, playlist_id: id, title, before: old.length, after: refs.length, revision };
